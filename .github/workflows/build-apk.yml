@@ -25,16 +25,16 @@ jobs:
           fetch-depth: 0
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           java-version: '17'
           distribution: 'temurin'
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '8.7'
 
@@ -58,31 +58,32 @@ jobs:
                 LATEST_TS="$TS"
                 ZIP_FILE="$CLEAN"
               fi
-            done < <(find . -maxdepth 1 -type f -name '*.zip' -print0)
+            done < <(find . -maxdepth 3 -type f -name '*.zip' -not -path './_build_src/*' -print0)
           fi
 
           if [ -n "$ZIP_FILE" ]; then
-            echo ">>> Selected ZIP: $ZIP_FILE"
+            echo ">>> Extracting ZIP: $ZIP_FILE"
             rm -rf "$GITHUB_WORKSPACE/_build_src"
             mkdir -p "$GITHUB_WORKSPACE/_build_src"
             unzip -o -q "$ZIP_FILE" -d "$GITHUB_WORKSPACE/_build_src"
             BUILD_ROOT="$GITHUB_WORKSPACE/_build_src"
           else
-            echo ">>> No ZIP in root; building directly from repository."
+            echo ">>> Tidak ada file ZIP; membangun langsung dari file repository."
             BUILD_ROOT="$GITHUB_WORKSPACE"
           fi
 
           SETTINGS_PATH=$(find "$BUILD_ROOT" -name "settings.gradle.kts" | head -n 1)
           if [ -z "$SETTINGS_PATH" ]; then
-            echo "ERROR: settings.gradle.kts tidak ditemukan di $BUILD_ROOT"
+            echo "ERROR: settings.gradle.kts tidak ditemukan."
+            ls -la "$GITHUB_WORKSPACE"
             exit 1
           fi
+
           PROJECT_DIR=$(dirname "$SETTINGS_PATH")
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
           echo ">>> Resolved PROJECT_DIR: $PROJECT_DIR"
 
           if [ ! -f "$PROJECT_DIR/app/proguard-rules.pro" ]; then
-            echo "WARNING: app/proguard-rules.pro tidak ditemukan, membuat file kosong agar R8 tidak gagal."
             touch "$PROJECT_DIR/app/proguard-rules.pro"
           fi
 
@@ -92,22 +93,24 @@ jobs:
           KS_PASS: ${{ secrets.DOMPETKU_KEYSTORE_PASSWORD }}
           KS_ALIAS: ${{ secrets.DOMPETKU_KEY_ALIAS }}
         run: |
-          set -euo pipefail
-          if [ -n "$KEYSTORE_B64" ]; then
-            printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 --decode > "$RUNNER_TEMP/dompetku.jks"
-            echo "DOMPETKU_KEYSTORE_PATH=$RUNNER_TEMP/dompetku.jks" >> "$GITHUB_ENV"
-            echo "BUILD_MODE=release" >> "$GITHUB_ENV"
-            echo "=== Fixed Release Keystore SHA-1 ==="
-            keytool -list -v -keystore "$RUNNER_TEMP/dompetku.jks" -alias "$KS_ALIAS" -storepass "$KS_PASS" | grep -E "SHA1:|SHA256:" || true
+          if [ -n "$KEYSTORE_B64" ] && printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 --decode > "$RUNNER_TEMP/dompetku.jks" 2>/dev/null; then
+            if keytool -list -keystore "$RUNNER_TEMP/dompetku.jks" -alias "$KS_ALIAS" -storepass "$KS_PASS" >/dev/null 2>&1; then
+              echo "DOMPETKU_KEYSTORE_PATH=$RUNNER_TEMP/dompetku.jks" >> "$GITHUB_ENV"
+              echo "BUILD_MODE=release" >> "$GITHUB_ENV"
+              echo "=== Fixed Release Keystore SHA-1 ==="
+              keytool -list -v -keystore "$RUNNER_TEMP/dompetku.jks" -alias "$KS_ALIAS" -storepass "$KS_PASS" | grep -E "SHA1:|SHA256:" || true
+            else
+              echo "WARNING: Alias/password keystore tidak cocok -> fallback ke Debug APK."
+              echo "BUILD_MODE=debug" >> "$GITHUB_ENV"
+            fi
           else
-            echo "BUILD_MODE=debug" >> "$GITHUB_ENV"
             echo "WARNING: DOMPETKU_KEYSTORE_BASE64 belum diset -> build Debug APK."
+            echo "BUILD_MODE=debug" >> "$GITHUB_ENV"
           fi
 
       - name: Run Unit Tests
         working-directory: ${{ env.PROJECT_DIR }}
-        run: |
-          gradle testDebugUnitTest --no-daemon --stacktrace
+        run: gradle testDebugUnitTest --no-daemon --stacktrace
 
       - name: Build APK
         working-directory: ${{ env.PROJECT_DIR }}
@@ -133,8 +136,8 @@ jobs:
           unzip -t -q "$APK_PATH"
           SIZE=$(stat -c%s "$APK_PATH")
           MB=$(awk -v s="$SIZE" 'BEGIN {printf "%.2f", s/1048576}')
-          echo "APK valid ($BUILD_MODE): $SIZE bytes ($MB MB) -> $APK_PATH"
-          [ "$SIZE" -gt 1048576 ] || { echo "ERROR: APK terlalu kecil ($SIZE bytes)"; exit 1; }
+          echo "APK valid ($BUILD_MODE): $SIZE bytes ($MB MB)"
+          [ "$SIZE" -gt 1048576 ] || exit 1
 
       - name: Upload Test Reports
         if: always()
